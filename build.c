@@ -20,14 +20,14 @@ void build(C_Build *b)
         "FMT_USE_CONSTEVAL=0", "FMT_EXCEPTIONS=0", "FMT_HEADER_ONLY=1",
         "FMT_USE_NOEXCEPT=1", "SPDLOG_NO_EXCEPTIONS", "XXH_INLINE_ALL",
         "REPROC_SHARED", "REPROCXX_SHARED", "YYJSON_IMPORTS=1",
-        "MARL_DLL=1", "MARL_USE_SYSTEM_STL=1"
+        "MARL_DLL=1", "MARL_USE_SYSTEM_STL=1", "LUISA_ENABLE_GUI=1"
     };
     for (size_t i = 0; i < sizeof(defines) / sizeof(*defines); ++i)
         c_define(app, defines[i]);
 
     const char *libs[] = {
         "luisa-dsl", "luisa-runtime", "luisa-ast", "luisa-xir",
-        "luisa-core", "luisa-tile", "luisa-osl", "luisa-coro"
+        "luisa-core", "luisa-tile", "luisa-osl", "luisa-coro", "luisa-gui"
     };
 
 #ifdef _WIN32

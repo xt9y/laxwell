@@ -1,5 +1,8 @@
 #include "maxwell.hpp"
 #include "maxgpu.hpp"
+#include "render.hpp"
+
+#include <string_view>
 
 #include <cstdint>
 #include <cstdio>
@@ -40,7 +43,7 @@ static maxwell::Fields<double> standing_wave(const maxwell::Grid &g, uint32_t st
     return f;
 }
 
-int main(int, char **argv)
+int main(int argc, char **argv)
 {
     try
     {
@@ -51,6 +54,23 @@ int main(int, char **argv)
             0.8, 1.0, 1.2,
             0.95
         };
+
+        if (argc == 1)
+        {
+            return maxwell::run_viewer(
+                argv[0], 
+                grid, 
+                maxwell::convert<float>(
+                    standing_wave(grid)
+                )
+            );    
+        }
+
+        if (argc != 2 || std::string_view(argv[1]) != "--validate")
+        {
+            std::fprintf(stderr, "Usage: laxwell [--validate]\n");
+            return 1;
+        }
 
         const maxwell::units::Scale scale{
             .length = 1e-3,
