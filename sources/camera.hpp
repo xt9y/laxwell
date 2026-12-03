@@ -76,7 +76,8 @@ namespace maxwell
             luisa::compute::Window &window,
             float dt)
         {
-            const float movement = speed * dt * (window.is_key_down(luisa::compute::KEY_LEFT_SHIFT) ? 6.0f : 1.0f);
+            const float movement = 
+                speed * dt * (window.is_key_down(luisa::compute::KEY_LEFT_SHIFT) ? 6.0f : 1.0f);
 
             const auto f = forward();
             const auto r = right();
@@ -86,8 +87,6 @@ namespace maxwell
             if (window.is_key_down(luisa::compute::KEY_S)) position = position - f * movement;
             if (window.is_key_down(luisa::compute::KEY_D)) position = position + r * movement;
             if (window.is_key_down(luisa::compute::KEY_A)) position = position - r * movement;
-            if (window.is_key_down(luisa::compute::KEY_E)) position = position + u * movement;
-            if (window.is_key_down(luisa::compute::KEY_Q)) position = position - u * movement;
         }
     };
 }

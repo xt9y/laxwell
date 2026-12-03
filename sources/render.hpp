@@ -378,9 +378,7 @@ namespace maxwell
                 safe_inverse(direction.z)
             );
 
-            luisa::compute::Float3 box_min = luisa::compute::make_float3(0.f) -
-                extent * 0.5f;
-
+            luisa::compute::Float3 box_min = luisa::compute::make_float3(0.f) - extent * 0.5f;
             luisa::compute::Float3 box_max = extent * 0.5f;
 
             luisa::compute::Float3 a = (box_min - origin) * inverse;
@@ -539,49 +537,14 @@ namespace maxwell
                 if (action != luisa::compute::ACTION_PRESSED) return;
                 if (key == luisa::compute::KEY_ESCAPE) window.set_should_close();
                 if (key == luisa::compute::KEY_SPACE) paused = !paused;
-                if (key == luisa::compute::KEY_TAB) camera.mouse_look = !camera.mouse_look;
                 if (key == luisa::compute::KEY_R) simulation.reset(stream, initial);
                 if (key == luisa::compute::KEY_T) camera = Camera{};
-                if (key == luisa::compute::KEY_C) slice_enabled = !slice_enabled;
                 
-                if (key == luisa::compute::KEY_N)
-                {
-                    paused = true;
-                    single_step = true;
-                }
-
                 if (key >= luisa::compute::KEY_1 && key <= luisa::compute::KEY_6)
                 {
                     mode = uint32_t(key - luisa::compute::KEY_1 + 1);
                 }
-
-                if (key == luisa::compute::KEY_EQUAL)
-                {
-                    steps_per_frame = std::min(steps_per_frame + 1u, 128u);
-                }
-
-                if (key == luisa::compute::KEY_MINUS)
-                {
-                    steps_per_frame = std::max(steps_per_frame - 1u, 1u);
-                }
             }
-        );
-
-        std::printf(
-            "\nLaxwell interactive visualization\n"
-            "1-6: Field modes\n"
-            "WASD: Move camera\n"
-            "Q/E: Move vertically\n"
-            "Right mouse / Tab: Mouse look\n"
-            "Space: Pause\n"
-            "N: Single simulation step\n"
-            "R: Reset simulation\n"
-            "T: Reset camera\n"
-            "C: Toggle cross section\n"
-            "Up/Down: Move cross section\n"
-            "+/-: Simulation speed\n"
-            "Scroll: Visualization gain\n"
-            "Escape: Quit\n\n"
         );
 
         // --------------------------------------------
@@ -616,16 +579,6 @@ namespace maxwell
             previous = now;
 
             camera.update(window, frame_dt);
-
-            if (window.is_key_down(luisa::compute::KEY_UP))
-            {
-                slice_position = std::min(1.0f, slice_position + frame_dt * 0.5f);
-            }
-
-            if (window.is_key_down(luisa::compute::KEY_DOWN))
-            {
-                slice_position = std::max(0.0f, slice_position - frame_dt * 0.5f);
-            }
 
             if (!paused)
             {
