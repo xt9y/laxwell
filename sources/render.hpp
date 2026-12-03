@@ -1,4 +1,3 @@
-
 #pragma once
 
 #include "maxgpu.hpp"
@@ -21,9 +20,7 @@ namespace maxwell
 
         luisa::compute::Context context{program};
         luisa::compute::Device device = context.create_device("vk");
-
-        luisa::compute::Stream stream =
-            device.create_stream(luisa::compute::StreamTag::GRAPHICS);
+        luisa::compute::Stream stream = device.create_stream(luisa::compute::StreamTag::GRAPHICS);
 
         luisa::compute::Window window{
             "Laxwell Euqengine",
@@ -487,8 +484,14 @@ namespace maxwell
                         // emphasizes stronger fields.
 
                         luisa::compute::Float density = intensity * intensity * 12.f;
-                        luisa::compute::Float opacity = 1.f - exp(-density * step_size);
 
+                        $if (mode == 7u) 
+                        { 
+                            density = intensity * 40.f; 
+                        };
+
+                        luisa::compute::Float opacity = 1.f - exp(-density * step_size);
+                        
                         rgb += transmittance * opacity * color_map(value);
 
                         transmittance *= 1.f - opacity;
@@ -605,6 +608,22 @@ namespace maxwell
                 if (key >= luisa::compute::KEY_1 && key <= luisa::compute::KEY_7)
                 {
                     mode = uint32_t(key - luisa::compute::KEY_1 + 1);
+                }
+
+                if (key >= luisa::compute::KEY_F1 && key <= luisa::compute::KEY_F5)
+                {
+                    active_source.kind = static_cast<SourceKind>(key - luisa::compute::KEY_F1);
+
+                    switch (active_source.kind)
+                    {
+                        case SourceKind::None:          mode = 1; break;
+                        case SourceKind::Dipole:        mode = 1; break;
+                        case SourceKind::Pulse:         mode = 1; break;
+                        case SourceKind::Loop:          mode = 2; break;
+                        case SourceKind::Electrostatic: mode = 7; break;
+                    }
+        
+                    restart_source();
                 }
             }
         );
