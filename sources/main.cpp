@@ -6,7 +6,7 @@
 using namespace luisa;
 using namespace luisa::compute;
 
-int main(int argc, char **argv)
+int main(int, char **argv)
 {
     constexpr unsigned count = 1024u;
 
@@ -19,7 +19,7 @@ int main(int argc, char **argv)
     Kernel1D square = [](BufferFloat output)
     {
         UInt i = dispatch_id().x;
-        Float x = cast<float>(i);
+        Float x = i.cast<float>();
         output->write(i, x * x);
     };
 
