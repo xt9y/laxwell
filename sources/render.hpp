@@ -90,6 +90,7 @@ namespace maxwell
         luisa::compute::Kernel1D prepare_fields = [=](
             luisa::compute::BufferFloat ex, luisa::compute::BufferFloat ey, luisa::compute::BufferFloat ez,
             luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz,
+            luisa::compute::BufferFloat rho,
             luisa::compute::Var<luisa::compute::Buffer<luisa::compute::float4>> output,
             luisa::compute::UInt mode)
         {
@@ -184,7 +185,7 @@ namespace maxwell
             luisa::compute::Float3 hyp = magnetic_at(yp);
             luisa::compute::Float3 hzp = magnetic_at(zp);
 
-            luisa::compute::Float3 H = make_float3(
+            luisa::compute::Float3 H =  luisa::compute::make_float3(
                 0.5f * (h0.x + hxp.x),
                 0.5f * (h0.y + hyp.y),
                 0.5f * (h0.z + hzp.z)
@@ -213,8 +214,27 @@ namespace maxwell
             {
                 value = cross(E, H);
             };
+            
+            $if (mode == 7u)
+            {
+                luisa::compute::UInt xyzp = next_z(xyp);
 
-            output->write(i, make_float4(value, 0.0f));
+                luisa::compute::Float charge = 0.125f * (rho->read(i) 
+                    + rho->read(xp) 
+                    + rho->read(yp) 
+                    + rho->read(zp) 
+                    + rho->read(xyp) 
+                    + rho->read(xzp) 
+                    + rho->read(yzp) 
+                    + rho->read(xyzp)
+                );
+
+                value = luisa::compute::make_float3(
+                    charge, 0.f, 0.f
+                );
+            };
+
+            output->write(i, luisa::compute::make_float4(value, 0.0f));
         };
 
         auto prepare_shader = device.compile(
@@ -354,6 +374,15 @@ namespace maxwell
                 $if (mode >= 4u)
                 {
                     color = 0.5f + 0.5f * value / max(magnitude, 1e-6f);
+                };
+
+                $if (mode == 7u)
+                {
+                    color = luisa::compute::ite(
+                        value.x >= 0.f,
+                        luisa::compute::make_float3(1.f, 0.08f, 0.03f),
+                        luisa::compute::make_float3(0.03f, 0.25f, 1.f)
+                    );
                 };
 
                 return color;
@@ -501,6 +530,38 @@ namespace maxwell
         float slice_position = 0.5f;
         float gain = 3.0f;
 
+        Source active_source;
+
+        auto restart_source = [&]()
+        {
+            if (active_source.kind == SourceKind::None)
+            {
+                simulation.reset(stream, initial);
+            }
+            else
+            {
+                simulation.reset(
+                    stream,
+                    convert<float>(
+                        source_initial(grid, active_source)
+                    ),
+                    active_source
+                );
+            }
+
+            std::printf(
+                "Source: %s | Amplitude: %.3f | "
+                "Frequency parameter: %.3f | "
+                "Position: %.2f %.2f %.2f\n",
+                source_name(active_source.kind),
+                active_source.amplitude,
+                active_source.frequency,
+                active_source.x,
+                active_source.y,
+                active_source.z
+            );
+        };
+
         const char *mode_names[] = {
             "",
             "Electric magnitude",
@@ -508,7 +569,8 @@ namespace maxwell
             "Energy density",
             "Electric direction",
             "Magnetic direction",
-            "Poynting vector"
+            "Poynting vector",
+            "Charge density"
         };
 
         window.set_cursor_position_callback(
@@ -537,10 +599,10 @@ namespace maxwell
                 if (action != luisa::compute::ACTION_PRESSED) return;
                 if (key == luisa::compute::KEY_ESCAPE) window.set_should_close();
                 if (key == luisa::compute::KEY_SPACE) paused = !paused;
-                if (key == luisa::compute::KEY_R) simulation.reset(stream, initial);
+                if (key == luisa::compute::KEY_R) restart_source();
                 if (key == luisa::compute::KEY_T) camera = Camera{};
                 
-                if (key >= luisa::compute::KEY_1 && key <= luisa::compute::KEY_6)
+                if (key >= luisa::compute::KEY_1 && key <= luisa::compute::KEY_7)
                 {
                     mode = uint32_t(key - luisa::compute::KEY_1 + 1);
                 }
@@ -600,6 +662,7 @@ namespace maxwell
                 simulation.hx,
                 simulation.hy,
                 simulation.hz,
+                simulation.rho,
                 volume,
                 mode
             ).dispatch(grid.count);
