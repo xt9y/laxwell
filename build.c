@@ -4,7 +4,8 @@ void build(C_Build *b)
 {
     C_Target *app = c_executable(b, "laxwell");
 
-    c_generate(app, "build/luisa-sdk/ready", "third-party/luisa.cmake",
+    // c_generate also registers its output as a compilation input.
+    c_generate(app, "build/luisa-sdk/ready.cpp", "third-party/luisa.cmake",
                "cmake -P third-party/luisa.cmake");
 
     c_sources(app, "sources/main.cpp");

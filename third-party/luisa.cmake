@@ -4,7 +4,7 @@ get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(source "${root}/third-party/LuisaCompute")
 set(binary "${root}/build/luisa")
 set(sdk "${root}/build/luisa-sdk")
-file(REMOVE "${sdk}/ready")
+file(REMOVE "${sdk}/ready" "${sdk}/ready.cpp")
 
 execute_process(
     COMMAND git submodule update --init --recursive
@@ -75,4 +75,6 @@ if(NOT EXISTS "${backend}")
     message(FATAL_ERROR "Vulkan backend was not installed: ${backend}")
 endif()
 
-file(WRITE "${sdk}/ready" "Vulkan LuisaCompute SDK ready\n")
+file(WRITE "${sdk}/ready.cpp"
+    "// Generated after the Vulkan SDK is installed.\n"
+    "static_assert(true, \"LuisaCompute Vulkan SDK ready\");\n")
