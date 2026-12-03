@@ -1,0 +1,78 @@
+cmake_minimum_required(VERSION 3.26)
+
+get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+set(source "${root}/third-party/LuisaCompute")
+set(binary "${root}/build/luisa")
+set(sdk "${root}/build/luisa-sdk")
+file(REMOVE "${sdk}/ready")
+
+execute_process(
+    COMMAND git submodule update --init --recursive
+    WORKING_DIRECTORY "${root}"
+    COMMAND_ERROR_IS_FATAL ANY)
+
+set(options
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_PREFIX=${sdk}
+    -DCMAKE_INSTALL_LIBDIR=lib
+    -DCMAKE_INSTALL_BINDIR=bin
+    -DLUISA_COMPUTE_ENABLE_VULKAN=ON
+    -DLUISA_COMPUTE_ENABLE_DSL=ON
+    -DLUISA_COMPUTE_ENABLE_VK_XIR_SPIRV=ON
+    -DLUISA_COMPUTE_ENABLE_VK_AST_LLVM_SPIRV=OFF
+    -DLUISA_COMPUTE_VULKAN_ENABLE_DXC_COMPATIBILITY=OFF
+    -DLUISA_COMPUTE_CHECK_BACKEND_DEPENDENCIES=OFF
+    -DLUISA_COMPUTE_USE_SYSTEM_LIBS=OFF
+    -DLUISA_COMPUTE_USE_SYSTEM_STL=ON
+    -DLUISA_COMPUTE_BUILD_TESTS=OFF
+    -DLUISA_COMPUTE_BUILD_IOS_LINK_TESTS=OFF)
+
+foreach(feature DX METAL METAL4 CUDA HIP FALLBACK SIMD REMOTE GUI CLANG_CXX
+                DXIL_BUILDER VK_CUDA_INTEROP DX_CUDA_INTEROP
+                CUDA_EXT_LCUB WAYLAND)
+    list(APPEND options -DLUISA_COMPUTE_ENABLE_${feature}=OFF)
+endforeach()
+
+if(CMAKE_HOST_WIN32)
+    # cbuild uses a GNU-style compiler driver; use clang with the MSVC ABI.
+    list(APPEND options
+        -DCMAKE_C_COMPILER=clang
+        -DCMAKE_CXX_COMPILER=clang++
+        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL)
+endif()
+
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -S "${source}" -B "${binary}" -G Ninja ${options}
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" --build "${binary}" --config Release
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" --install "${binary}" --config Release
+    COMMAND_ERROR_IS_FATAL ANY)
+
+# Context discovers backend modules relative to the application executable.
+foreach(profile debug release)
+    set(destination "${root}/build/${profile}")
+    file(MAKE_DIRECTORY "${destination}")
+    if(IS_DIRECTORY "${sdk}/bin")
+        file(COPY "${sdk}/bin/" DESTINATION "${destination}")
+    endif()
+    if(NOT CMAKE_HOST_WIN32)
+        file(COPY "${sdk}/lib/" DESTINATION "${destination}"
+             FILES_MATCHING PATTERN "*.so" PATTERN "*.so.*" PATTERN "*.dylib")
+    endif()
+endforeach()
+
+if(CMAKE_HOST_WIN32)
+    set(backend "${root}/build/release/luisa-backend-vk.dll")
+elseif(CMAKE_HOST_APPLE)
+    set(backend "${root}/build/release/libluisa-backend-vk.dylib")
+else()
+    set(backend "${root}/build/release/libluisa-backend-vk.so")
+endif()
+if(NOT EXISTS "${backend}")
+    message(FATAL_ERROR "Vulkan backend was not installed: ${backend}")
+endif()
+
+file(WRITE "${sdk}/ready" "Vulkan LuisaCompute SDK ready\n")

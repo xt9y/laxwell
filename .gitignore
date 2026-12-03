@@ -1,6 +1,4 @@
 /build/
-/build-driver
-/build-driver.exe
-/build-driver.obj
-/build.obj
+/compile_commands.json
+/c.lock
 /.cache/
