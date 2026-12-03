@@ -23,7 +23,6 @@ namespace maxwell
         luisa::float2 last_mouse = luisa::make_float2(0.0f);
 
         bool mouse_initialized = false;
-        bool mouse_look = false;
 
         luisa::float3 forward() const
         {
@@ -76,12 +75,10 @@ namespace maxwell
             luisa::compute::Window &window,
             float dt)
         {
-            const float movement = 
-                speed * dt * (window.is_key_down(luisa::compute::KEY_LEFT_SHIFT) ? 6.0f : 1.0f);
+            const float movement = speed * dt;
 
             const auto f = forward();
             const auto r = right();
-            const auto u = luisa::compute::make_float3(0.f, 1.f, 0.f);
 
             if (window.is_key_down(luisa::compute::KEY_W)) position = position + f * movement;
             if (window.is_key_down(luisa::compute::KEY_S)) position = position - f * movement;

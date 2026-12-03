@@ -2,6 +2,7 @@
 
 #include "maxgpu.hpp"
 #include "camera.hpp"
+#include "debug.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -253,6 +254,7 @@ namespace maxwell
             luisa::compute::UInt mode,
             luisa::compute::UInt slice_enabled,
             luisa::compute::Float slice_position,
+            luisa::compute::UInt samples,
             luisa::compute::Float gain)
         {
             luisa::compute::set_block_size(8u, 8u, 1u);
@@ -464,9 +466,7 @@ namespace maxwell
 
                 $else
                 {
-                    constexpr uint32_t samples = 96u;
-
-                    luisa::compute::Float step_size = (exit - entry) / float(samples);
+                    luisa::compute::Float step_size = (exit - entry) / samples.cast<float>();
                     luisa::compute::Float transmittance = 1.0f;
 
                     $for (s, samples)
@@ -522,22 +522,12 @@ namespace maxwell
         // --------------------------------------------
 
         Camera camera;
-
-        bool paused = false;
-        bool slice_enabled = false;
-        bool single_step = false;
-
-        uint32_t mode = 1;
-        uint32_t steps_per_frame = 1;
-
-        float slice_position = 0.5f;
-        float gain = 3.0f;
-
-        Source active_source;
+        DebugState state;
+        DebugUI ui(device, stream, width, height);
 
         auto restart_source = [&]()
         {
-            if (active_source.kind == SourceKind::None)
+            if (state.source.kind == SourceKind::None)
             {
                 simulation.reset(stream, initial);
             }
@@ -545,92 +535,49 @@ namespace maxwell
             {
                 simulation.reset(
                     stream,
-                    convert<float>(
-                        source_initial(grid, active_source)
-                    ),
-                    active_source
+                    convert<float>(source_initial(grid, state.source)),
+                    state.source
                 );
             }
-
-            std::printf(
-                "Source: %s | Amplitude: %.3f | "
-                "Frequency parameter: %.3f | "
-                "Position: %.2f %.2f %.2f\n",
-                source_name(active_source.kind),
-                active_source.amplitude,
-                active_source.frequency,
-                active_source.x,
-                active_source.y,
-                active_source.z
-            );
         };
 
-        const char *mode_names[] = {
-            "",
-            "Electric magnitude",
-            "Magnetic magnitude",
-            "Energy density",
-            "Electric direction",
-            "Magnetic direction",
-            "Poynting vector",
-            "Charge density"
-        };
-
+        // Forward all window events to Nuklear. Space is the only
+        // application shortcut; camera movement is polled separately.
         window.set_cursor_position_callback(
             [&](luisa::compute::float2 position)
             {
-                camera.mouse(
-                    position,
-                    camera.mouse_look ||
-                    window.is_mouse_button_down(
-                        luisa::compute::MOUSE_BUTTON_RIGHT
-                    )
-                );
+                ui.motion(position);
+            }
+        );
+
+        window.set_mouse_callback(
+            [&](luisa::compute::MouseButton button, luisa::compute::Action action,
+                luisa::compute::float2 position)
+            {
+                ui.button(button, action, position);
             }
         );
 
         window.set_scroll_callback(
             [&](luisa::compute::float2 delta)
             {
-                gain = std::clamp(gain * std::exp(delta.y * 0.15f), 0.1f, 100.0f);
+                ui.scroll(delta);
             }
         );
 
         window.set_key_callback(
-            [&](luisa::compute::Key key, luisa::compute::KeyModifiers, luisa::compute::Action action)
+            [&](luisa::compute::Key key, luisa::compute::KeyModifiers,
+                luisa::compute::Action action)
             {
-                if (action != luisa::compute::ACTION_PRESSED) return;
-                if (key == luisa::compute::KEY_ESCAPE) window.set_should_close();
-                if (key == luisa::compute::KEY_SPACE) paused = !paused;
-                if (key == luisa::compute::KEY_R) restart_source();
-                if (key == luisa::compute::KEY_T) camera = Camera{};
-                
-                if (key >= luisa::compute::KEY_1 && key <= luisa::compute::KEY_7)
-                {
-                    mode = uint32_t(key - luisa::compute::KEY_1 + 1);
-                }
+                ui.key(key, action);
 
-                if (key >= luisa::compute::KEY_F1 && key <= luisa::compute::KEY_F5)
+                if (key == luisa::compute::KEY_SPACE &&
+                    action == luisa::compute::ACTION_PRESSED)
                 {
-                    active_source.kind = static_cast<SourceKind>(key - luisa::compute::KEY_F1);
-
-                    switch (active_source.kind)
-                    {
-                        case SourceKind::None:          mode = 1; break;
-                        case SourceKind::Dipole:        mode = 1; break;
-                        case SourceKind::Pulse:         mode = 1; break;
-                        case SourceKind::Loop:          mode = 2; break;
-                        case SourceKind::Electrostatic: mode = 7; break;
-                    }
-        
-                    restart_source();
+                    state.paused = !state.paused;
                 }
             }
         );
-
-        // --------------------------------------------
-        // Real-time GPU simulation and rendering loop.
-        // --------------------------------------------
 
         using Clock = std::chrono::steady_clock;
 
@@ -641,38 +588,56 @@ namespace maxwell
 
         while (!window.should_close())
         {
+            ui.input_begin();
             window.poll_events();
+            ui.input_end();
 
-            if (window.should_close()) 
-            {
-                break;
-            }
+            if (window.should_close()) break;
 
             const auto now = Clock::now();
 
             const float frame_dt = std::clamp(
-                std::chrono::duration<float>(
-                    now - previous
-                ).count(),
+                std::chrono::duration<float>(now - previous).count(),
                 0.0f, 0.1f
             );
 
             previous = now;
 
-            camera.update(window, frame_dt);
+            ui.panels(state, camera, grid, simulation.ticks);
 
-            if (!paused)
+            if (state.quit)
             {
-                simulation.step(stream, steps_per_frame);
+                window.set_should_close();
+                break;
             }
-            else if (single_step)
+
+            // Right mouse look and WASD remain available outside the UI.
+            const bool blocked = ui.pointer_blocked();
+
+            camera.mouse(
+                ui.mouse(),
+                !blocked && window.is_mouse_button_down(luisa::compute::MOUSE_BUTTON_RIGHT)
+            );
+
+            if (!blocked)
+                camera.update(window, frame_dt);
+
+            if (state.reset)
+            {
+                restart_source();
+                state.reset = false;
+            }
+
+            if (!state.paused)
+            {
+                simulation.step(stream, state.steps_per_frame);
+            }
+            else if (state.single_step)
             {
                 simulation.step(stream, 1);
             }
 
-            single_step = false;
-
-            // Prepare the selected physical quantity.
+            state.single_step = false;
 
             stream << prepare_shader(
                 simulation.ex,
@@ -683,16 +648,12 @@ namespace maxwell
                 simulation.hz,
                 simulation.rho,
                 volume,
-                mode
+                state.mode
             ).dispatch(grid.count);
 
             const float tan_fov = std::tan(
-                camera.fov *
-                float(std::numbers::pi) / 360.0f
+                camera.fov * float(std::numbers::pi) / 360.0f
             );
-
-            // Render directly into the swapchain-compatible
-            // image, without downloading simulation fields.
 
             stream << render_shader(
                 image,
@@ -702,34 +663,29 @@ namespace maxwell
                 camera.right(),
                 camera.up(),
                 tan_fov,
-                mode,
-                uint32_t(slice_enabled),
-                slice_position,
-                gain
+                state.mode,
+                uint32_t(state.slice_enabled),
+                state.slice_position,
+                state.samples,
+                state.gain
             ).dispatch(resolution);
+
+            ui.render(stream, image);
 
             stream << swapchain.present(image)
                    << luisa::compute::synchronize();
 
             ++frames;
 
-            const float elapsed = std::chrono::duration<float>(Clock::now() - report).count();
+            const auto frame_end = Clock::now();
+            const float elapsed = std::chrono::duration<float>(frame_end - report).count();
 
             if (elapsed >= 1.0f)
             {
-                std::printf(
-                    "FPS: %.1f | Steps: %llu | "
-                    "Steps/frame: %u | Mode: %s\n",
-                    float(frames) / elapsed,
-                    static_cast<unsigned long long>(
-                        simulation.ticks
-                    ),
-                    steps_per_frame,
-                    mode_names[mode]
-                );
-
+                state.fps = float(frames) / elapsed;
+                state.frame_ms = 1000.f * elapsed / float(frames);
                 frames = 0;
-                report = Clock::now();
+                report = frame_end;
             }
         }
 
