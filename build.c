@@ -1,7 +1,15 @@
 #include <cbuild.h>
+#include <stdlib.h>
 
 void build(C_Build *b)
 {
+    // Force recompilation when header-only simulation or renderer code changes.
+    if (system("cmake -E touch_nocreate sources/main.cpp") != 0)
+    {
+        fprintf(stderr, "Failed to update sources/main.cpp timestamp\n");
+        exit(EXIT_FAILURE);
+    }
+
     C_Target *app = c_executable(b, "laxwell");
 
     // c_generate also registers its output as a compilation input.
