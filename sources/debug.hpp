@@ -1,6 +1,7 @@
 #pragma once
 
 #include "camera.hpp"
+#include "device.hpp"
 #include "source.hpp"
 
 #include <algorithm>
@@ -81,7 +82,8 @@ namespace maxwell
         DebugState &state,
         Camera &camera,
         const Grid &grid,
-        uint64_t ticks)
+        uint64_t ticks,
+        const ProcessUsage &usage)
     {
         const char *sources[] = {
             "Standing waves", "Electric dipole", "Gaussian pulse",
@@ -259,17 +261,32 @@ namespace maxwell
         ImGui::End();
 
         ImGui::SetNextWindowPos(
-            ImVec2(display.x - 320.f, display.y - 190.f),
-            ImGuiCond_FirstUseEver
+            ImVec2(display.x - 320.f, display.y - 230.f),
+            ImGuiCond_Always
         );
 
-        ImGui::SetNextWindowSize(ImVec2(300, 170), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(300, 210), ImGuiCond_Always);
 
         if (ImGui::Begin("Performance"))
         {
             ImGui::Text("FPS: %.1f", double(state.fps));
             ImGui::Text("Frame: %.2f ms", double(state.frame_ms));
             ImGui::Text("Steps: %llu", static_cast<unsigned long long>(ticks));
+
+            if (usage.cpu_available)
+                ImGui::Text("CPU: %.1f%%", usage.cpu_percent);
+            else
+                ImGui::TextUnformatted("CPU: --");
+
+            if (usage.resident_available)
+                ImGui::Text("Process RAM: %.1f MB", double(usage.resident_bytes) / 1e6);
+            else
+                ImGui::TextUnformatted("Process RAM: --");
+
+            ImGui::Text(
+                "GPU buffers: %.2f MB",
+                double(usage.gpu_buffer_bytes) / 1e6
+            );
 
             ImGui::Text(
                 "Simulated t: %.6e s",

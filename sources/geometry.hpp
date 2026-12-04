@@ -2,80 +2,110 @@
 
 #include "maxwell.hpp"
 
-#include <luisa/core/basic_types.h>
+#include <luisa/luisa-compute.h>
 
-namespace maxwell 
+#include <algorithm>
+
+namespace maxwell
 {
-    inline std::vector<luisa::float4> make_geom(
+    struct BoxBounds
+    {
+        luisa::int4 lo = luisa::make_int4(0);
+        luisa::int4 hi = luisa::make_int4(0);
+    };
+
+    inline BoxBounds make_box(
         const Grid &g,
         bool enabled,
         uint32_t thickness = 0)
     {
-        std::vector<luisa::float4> result(
-            g.count,
-            luisa::make_float4(1.f)
-        );
-
-        if (!enabled) return result;
-
-        constexpr float epsilon = 2.25f;
-        constexpr float delta = epsilon - 1.f;
+        if (!enabled) return {};
 
         const int margin = thickness ? int(thickness) + 2 : 1;
 
-        const int x0 = std::max(int(g.nx * 5 / 8), margin);
-        const int x1 = std::max(int(g.nx * 3 / 4), int(g.nx) - margin);
-        
-        const int y0 = std::max(int(g.ny / 4), margin);
-        const int y1 = std::max(int(g.ny * 3 / 4), int(g.ny) - margin);
-        
-        const int z0 = std::max(int(g.nz / 4), margin);
-        const int z1 = std::max(int(g.nz * 3 / 8), int(g.nz) - margin);
+        return {
+            luisa::make_int4(
+                std::max(int(g.nx * 5 / 8), margin),
+                std::max(int(g.ny / 4), margin),
+                std::max(int(g.nz / 4), margin),
+                0
+            ),
 
-        auto inside = [&](int x, int y, int z)
-            -> float
+            luisa::make_int4(
+                int(g.nx) - margin,
+                int(g.ny) - margin,
+                int(g.nz) - margin,
+                0
+            )
+        };
+    }
+
+    // CPU version: initial charge and validation.
+
+    inline luisa::float4 box_epsilon(
+        const BoxBounds &box,
+        int x, int y, int z)
+    {
+        auto axis = [](int p, int lo, int hi)
         {
-            return float(
-                x >= x0 && x < x1 &&
-                y >= y0 && y < y1 &&
-                z >= z0 && z < z1 
+            return float(p >= lo && p < hi);
+        };
+
+        const float ax = axis(x, box.lo.x, box.hi.x);
+        const float ay = axis(y, box.lo.y, box.hi.y);
+        const float az = axis(z, box.lo.z, box.hi.z);
+
+        const float bx = ax + axis(x - 1, box.lo.x, box.hi.x);
+        const float by = ay + axis(y - 1, box.lo.y, box.hi.y);
+        const float bz = az + axis(z - 1, box.lo.z, box.hi.z);
+
+        constexpr float delta = 1.25f;
+
+        return luisa::make_float4(
+            1.f + delta * 0.25f * ax * by * bz,
+            1.f + delta * 0.25f * ay * bx * bz,
+            1.f + delta * 0.25f * az * bx * by,
+            1.f + delta * ax * ay * az
+        );
+    }
+
+    // GPU version: same staggered Yee-grid coefficients.
+
+    inline luisa::compute::Float4 box_epsilon(
+        luisa::compute::Int4 lo,
+        luisa::compute::Int4 hi,
+        luisa::compute::Int x,
+        luisa::compute::Int y,
+        luisa::compute::Int z)
+    {
+        auto axis = [](
+            luisa::compute::Int p,
+            luisa::compute::Int a,
+            luisa::compute::Int b)
+            -> luisa::compute::Float
+        {
+            return luisa::compute::ite(
+                (p >= a) & (p < b),
+                1.f,
+                0.f
             );
         };
 
-        for (int z = 0; z < int(g.nz); ++z)
-        for (int y = 0; y < int(g.ny); ++y)
-        for (int x = 0; x < int(g.nx); ++x)
-        {
-            const float a = inside(x, y, z);
+        luisa::compute::Float ax = axis(x, lo.x, hi.x);
+        luisa::compute::Float ay = axis(y, lo.y, hi.y);
+        luisa::compute::Float az = axis(z, lo.z, hi.z);
 
-            const float ex = 1.f + delta * 0.25f * (
-                a +
-                inside(x, y - 1, z) +
-                inside(x, y, z - 1) +
-                inside(x, y - 1, z - 1)
-            );
+        luisa::compute::Float bx = ax + axis(x - 1, lo.x, hi.x);
+        luisa::compute::Float by = ay + axis(y - 1, lo.y, hi.y);
+        luisa::compute::Float bz = az + axis(z - 1, lo.z, hi.z);
 
-            const float ey = 1.f + delta * 0.25f * (
-                a +
-                inside(x - 1, y, z) +
-                inside(x, y, z - 1) +
-                inside(x - 1, y, z - 1)
-            );
+        constexpr float delta = 1.25f;
 
-            const float ez = 1.f + delta * 0.25f * (
-                a +
-                inside(x - 1, y, z) +
-                inside(x, y - 1, z) +
-                inside(x - 1, y - 1, z)
-            );
-
-            result[g.index(x, y, z)] =
-                luisa::make_float4(
-                    ex, ey, ez,
-                    1.f + delta * a
-                );
-        }
-
-        return result;
+        return luisa::compute::make_float4(
+            1.f + delta * 0.25f * ax * by * bz,
+            1.f + delta * 0.25f * ay * bx * bz,
+            1.f + delta * 0.25f * az * bx * by,
+            1.f + delta * ax * ay * az
+        );
     }
 }

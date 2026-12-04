@@ -1,5 +1,7 @@
 #pragma once
 
+#include <luisa/core/basic_types.h>
+
 #include "source.hpp"
 #include <cstdint>
 #include <stdexcept>
@@ -17,6 +19,35 @@ namespace maxwell
             return thickness ? axes : 0u; 
         }
     };
+
+    inline luisa::uint4 cpml_layout(
+        const Grid &g,
+        const CPMLConfig &config)
+    {
+        const uint64_t p = config.thickness;
+        const uint32_t mask = config.mask();
+
+        const uint64_t x = (mask & 1u)
+            ? 4 * p * g.ny * g.nz : 0;
+
+        const uint64_t y = (mask & 2u)
+            ? 4 * p * g.nx * g.nz : 0;
+
+        const uint64_t z = (mask & 4u)
+            ? 4 * p * g.nx * g.ny : 0;
+
+        if (x + y + z > UINT32_MAX)
+        {
+            throw std::overflow_error("CPML buffer too large");
+        }
+
+        return luisa::make_uint4(
+            uint32_t(p),
+            uint32_t(x),
+            uint32_t(x + y),
+            uint32_t(x + y + z)
+        );
+    }
 
     struct CPMLCoefficient
     {
