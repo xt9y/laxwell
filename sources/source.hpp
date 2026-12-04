@@ -16,6 +16,7 @@ namespace maxwell
         double amplitude = 0.3;
         double frequency = 0.08;
         double width = 1.8;
+        uint32_t support_margin = 0;
 
         double x = 0.5;
         double y = 0.5;
@@ -52,10 +53,26 @@ namespace maxwell
         const double py = std::remainder(y * g.dy - s.y * ly, ly);
         const double pz = std::remainder(z * g.dz - s.z * lz - offset_z, lz);
 
-        return std::exp(
+        double value = std::exp(
             -(px * px + py * py + pz * pz) /
             (2.0 * s.width * s.width)
         );
+
+        if (s.support_margin)
+        {
+            auto taper = [&](double position, uint32_t n)
+            {
+                const double distance = std::min(position, double(n) - position);
+                const double t = std::clamp((distance - double(s.support_margin)) / 4.0, 0.0, 1.0);
+                return t * t * (3.0 - 2.0 * t);
+            };
+
+            value *= taper(x, g.nx) *
+                     taper(y, g.ny) *
+                     taper(z, g.nz);
+        }
+
+        return value;
     }
 
     inline Current make_current(

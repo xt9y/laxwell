@@ -27,10 +27,13 @@ namespace maxwell
     struct DebugState
     {
         Source source;
+        
         uint32_t mode = 1;
         uint32_t steps_per_frame = 1;
         uint32_t samples = 96;
+        uint32_t pml_cells = 12;    
 
+        bool cpml = false;
         bool paused = false;
         bool single_step = false;
         bool reset = false;
@@ -180,7 +183,6 @@ namespace maxwell
 
         void style()
         {
-            // Untitled: src/load/init.c, MIT, copyright (c) 2026 dustmite.
             ctx.style.window.fixed_background = nk_style_item_color(nk_rgba(30, 30, 30, 90));
             ctx.style.window.border_color = nk_rgba(60, 60, 60, 150);
             ctx.style.window.padding = nk_vec2(10, 10);
@@ -428,22 +430,14 @@ namespace maxwell
                 default: break;
             }
 
-            if (mapped != NK_KEY_NONE)
-                nk_input_key(&ctx, mapped, action != ACTION_RELEASED);
+            if (mapped != NK_KEY_NONE) nk_input_key(&ctx, mapped, action != ACTION_RELEASED);
 
             if (action == ACTION_RELEASED) return;
 
-            if (key >= KEY_0 && key <= KEY_9)
-                nk_input_unicode(&ctx, nk_rune('0' + key - KEY_0));
-
-            if (key >= KEY_KP_0 && key <= KEY_KP_9)
-                nk_input_unicode(&ctx, nk_rune('0' + key - KEY_KP_0));
-
-            if (key == KEY_MINUS || key == KEY_KP_SUBTRACT)
-                nk_input_unicode(&ctx, '-');
-
-            if (key == KEY_PERIOD || key == KEY_KP_DECIMAL)
-                nk_input_unicode(&ctx, '.');
+            if (key >= KEY_0 && key <= KEY_9) nk_input_unicode(&ctx, nk_rune('0' + key - KEY_0));
+            if (key >= KEY_KP_0 && key <= KEY_KP_9) nk_input_unicode(&ctx, nk_rune('0' + key - KEY_KP_0));
+            if (key == KEY_MINUS || key == KEY_KP_SUBTRACT) nk_input_unicode(&ctx, '-');
+            if (key == KEY_PERIOD || key == KEY_KP_DECIMAL) nk_input_unicode(&ctx, '.');
         }
 
         bool pointer_blocked() const
@@ -467,7 +461,7 @@ namespace maxwell
             const char *views[] = {
                 "Electric magnitude", "Magnetic magnitude", "Energy density",
                 "Electric direction", "Magnetic direction", "Poynting vector",
-                "Charge density"
+                "Charge density", "CPML layer"
             };
 
             if (nk_begin(&ctx, "Simulation", nk_rect(20, 20, 310, 420), flags))
@@ -481,6 +475,7 @@ namespace maxwell
                 if (selected != int(state.source.kind))
                 {
                     state.source.kind = static_cast<SourceKind>(selected);
+                    if (state.source.kind == SourceKind::None) state.cpml = false;
                     state.mode = state.source.kind == SourceKind::Loop ? 2u :
                         state.source.kind == SourceKind::Electrostatic ? 7u : 1u;
                     state.reset = true;
@@ -497,12 +492,19 @@ namespace maxwell
                     state.single_step = true;
                 }
 
-                if (nk_button_label(&ctx, "Reset"))
+                if (nk_button_label(&ctx, "Reset")) 
+                {
                     state.reset = true;
+                }
 
                 nk_layout_row_dynamic(&ctx, 20, 1);
-                state.steps_per_frame = uint32_t(nk_propertyi(
-                    &ctx, "Steps/frame", 1, int(state.steps_per_frame), 128, 1, 1.f));
+                state.steps_per_frame = uint32_t(
+                    nk_propertyi(
+                        &ctx, "Steps/frame", 1, 
+                        int(state.steps_per_frame), 
+                        128, 1, 1.f
+                    )
+                );
 
                 if (nk_tree_push(&ctx, NK_TREE_NODE, "Source properties", NK_MAXIMIZED))
                 {
@@ -517,8 +519,57 @@ namespace maxwell
                     property("Z", state.source.z, 0.1f, 0.9f, 0.01f);
 
                     nk_layout_row_dynamic(&ctx, 20, 1);
-                    if (nk_button_label(&ctx, "Apply / restart source"))
+                    if (nk_button_label(&ctx, "Apply / restart source")) state.reset = true;
+
+                    nk_tree_pop(&ctx);
+                }
+                
+                if (nk_tree_push(&ctx, NK_TREE_NODE, "Boundaries", NK_MAXIMIZED))
+                {
+                    nk_layout_row_dynamic(&ctx, 20, 1);
+
+                    const char *boundaries[] = {
+                        "Periodic",
+                        "CPML absorbing"
+                    };
+
+                    const int selected = nk_combo(&ctx,
+                        boundaries, 2, state.cpml ? 1 : 0, 20,
+                        nk_vec2(280, 80)
+                    );
+
+                    if ((selected == 1) != state.cpml)
+                    {
+                        state.cpml = selected == 1;
                         state.reset = true;
+                    }
+
+                    if (state.cpml)
+                    {
+                        const uint32_t smallest = std::min({grid.nx, grid.ny, grid.nz});
+                        const int max_thickness = int(std::min(20u, smallest / 2u - 5u));
+
+                        const uint32_t thickness = uint32_t(
+                            nk_propertyi(
+                                &ctx,
+                                "Thickness",
+                                4,
+                                std::min(int(state.pml_cells), max_thickness),
+                                max_thickness,
+                                1,
+                                1.f
+                            )
+                        );
+
+                        if (thickness != state.pml_cells)
+                        {
+                            state.pml_cells = thickness;
+                            state.reset = true;
+                        }
+
+                        if (nk_button_label(&ctx, "Inspect CPML layer"))
+                            state.mode = 8u;
+                    }
 
                     nk_tree_pop(&ctx);
                 }
@@ -529,13 +580,22 @@ namespace maxwell
                     nk_labelf(&ctx, NK_TEXT_LEFT, "%u x %u x %u", grid.nx, grid.ny, grid.nz);
                     nk_labelf(&ctx, NK_TEXT_LEFT, "Cells: %u", grid.count);
                     nk_labelf(&ctx, NK_TEXT_LEFT, "dt: %.6f", grid.dt);
-                    nk_label(&ctx, "Boundary: Periodic", NK_TEXT_LEFT);
+                    nk_label(&ctx, state.cpml ? "Boundary: CPML" : "Boundary: Periodic", NK_TEXT_LEFT);
+                    if (state.cpml)
+                    {
+                        nk_labelf(&ctx, NK_TEXT_LEFT, "Interior: %u x %u x %u",
+                            grid.nx - 2u * state.pml_cells,
+                            grid.ny - 2u * state.pml_cells,
+                            grid.nz - 2u * state.pml_cells
+                        );
+                    }
+                    
+
                     nk_tree_pop(&ctx);
                 }
 
                 nk_layout_row_dynamic(&ctx, 20, 1);
-                if (nk_button_label(&ctx, "Quit"))
-                    state.quit = true;
+                if (nk_button_label(&ctx, "Quit")) state.quit = true;
             }
             nk_end(&ctx);
 
@@ -544,8 +604,13 @@ namespace maxwell
                 nk_layout_row_dynamic(&ctx, 20, 1);
                 nk_label(&ctx, "Debug views", NK_TEXT_LEFT);
 
-                state.mode = uint32_t(nk_combo(
-                    &ctx, views, 7, int(state.mode - 1u), 20, nk_vec2(270, 180))) + 1u;
+                state.mode = uint32_t(
+                    nk_combo(
+                        &ctx, views, 8, 
+                        int(state.mode - 1u), 20, 
+                        nk_vec2(270, 180)
+                    )
+                ) + 1u;
 
                 nk_layout_row_dynamic(&ctx, 20, 1);
                 state.gain = nk_propertyf(&ctx, "Gain", 0.1f, state.gain, 100.f, 0.1f, 0.1f);
@@ -565,8 +630,7 @@ namespace maxwell
                     camera.speed = nk_propertyf(&ctx, "Speed", 0.1f, camera.speed, 10.f, 0.1f, 0.05f);
                     camera.sensitivity = nk_propertyf(&ctx, "Sensitivity", 0.0005f, camera.sensitivity, 0.015f, 0.0005f, 0.0001f);
 
-                    if (nk_button_label(&ctx, "Reset camera"))
-                        camera = Camera{};
+                    if (nk_button_label(&ctx, "Reset camera")) camera = Camera{};
 
                     nk_tree_pop(&ctx);
                 }
@@ -579,8 +643,7 @@ namespace maxwell
                 nk_labelf(&ctx, NK_TEXT_LEFT, "FPS: %.1f", double(state.fps));
                 nk_labelf(&ctx, NK_TEXT_LEFT, "Frame: %.2f ms", double(state.frame_ms));
                 nk_labelf(&ctx, NK_TEXT_LEFT, "Steps: %llu", static_cast<unsigned long long>(ticks));
-                nk_labelf(&ctx, NK_TEXT_LEFT, "Simulated t: %.6e s",
-                          double(ticks) * grid.dt * units::Scale{}.length / units::c);
+                nk_labelf(&ctx, NK_TEXT_LEFT, "Simulated t: %.6e s", double(ticks) * grid.dt * units::Scale{}.length / units::c);
                 nk_label(&ctx, "Vulkan / FP32", NK_TEXT_LEFT);
             }
             nk_end(&ctx);
@@ -635,8 +698,10 @@ namespace maxwell
 
             nk_draw_foreach(cmd, &ctx, &commands)
             {
-                if (cmd->elem_count % 3u || index + cmd->elem_count > element_count)
+                if (cmd->elem_count % 3u || index + cmd->elem_count > element_count) 
+                {
                     throw std::runtime_error("Invalid Nuklear index range");
+                }
 
                 for (size_t end = index + cmd->elem_count; index < end; index += 3)
                 {
@@ -645,7 +710,9 @@ namespace maxwell
                     const auto c = e[index + 2];
 
                     if (a >= vertex_count || b >= vertex_count || c >= vertex_count)
+                    { 
                         throw std::runtime_error("Invalid Nuklear vertex index");
+                    }
 
                     // All current widgets use the same atlas (including its white pixel).
                     append_triangle(v[a], v[b], v[c], cmd->clip_rect);

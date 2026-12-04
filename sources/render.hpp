@@ -90,7 +90,7 @@ namespace maxwell
             luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz,
             luisa::compute::BufferFloat rho,
             luisa::compute::Var<luisa::compute::Buffer<luisa::compute::float4>> output,
-            luisa::compute::UInt mode)
+            luisa::compute::UInt mode, luisa::compute::UInt pml_cells)
         {
             luisa::compute::UInt i = luisa::compute::dispatch_id().x;
 
@@ -231,6 +231,41 @@ namespace maxwell
                     charge, 0.f, 0.f
                 );
             };
+            
+            luisa::compute::Float px = (i % nx).cast<float>() + 0.5f;
+            luisa::compute::Float py = ((i / nx) % ny).cast<float>() + 0.5f;
+            luisa::compute::Float pz = (i / plane).cast<float>() + 0.5f;
+
+            luisa::compute::Float distance = min(
+                min(px, float(nx) - px),
+                min(
+                    min(py, float(ny) - py), 
+                    min(pz, float(nz) - nz)
+                )
+            );
+
+            $if (mode == 8u)
+            {
+                luisa::compute::Float depth = 0.f;
+
+                $if (pml_cells != 0u)
+                {
+                    depth = clamp(
+                        1.f - distance / pml_cells.cast<float>(),
+                        0.f, 1.f
+                    );
+                };
+            }
+            $else
+            {
+                $if (pml_cells != 0u) 
+                {
+                    $if (distance < pml_cells.cast<float>() + 1.f)
+                    {
+                        value = luisa::make_float3(0.f);
+                    };
+                };
+            };
 
             output->write(i, luisa::compute::make_float4(value, 0.0f));
         };
@@ -370,7 +405,7 @@ namespace maxwell
 
                 // Signed vector direction encoded as RGB.
 
-                $if (mode >= 4u)
+                $if ((mode >= 4u) & (mode <= 6u))
                 {
                     color = 0.5f + 0.5f * value / max(magnitude, 1e-6f);
                 };
@@ -381,6 +416,13 @@ namespace maxwell
                         value.x >= 0.f,
                         luisa::compute::make_float3(1.f, 0.08f, 0.03f),
                         luisa::compute::make_float3(0.03f, 0.25f, 1.f)
+                    );
+                };
+
+                $if (mode == 8u)
+                {
+                    color = luisa::compute::make_float3(
+                        0.12f, 0.8f, 0.4f
                     );
                 };
 
@@ -490,6 +532,11 @@ namespace maxwell
                             density = intensity * 40.f; 
                         };
 
+                        $if (mode == 8u)
+                        {
+                            density = intensity * 3.f;
+                        }; 
+
                         luisa::compute::Float opacity = 1.f - exp(-density * step_size);
                         
                         rgb += transmittance * opacity * color_map(value);
@@ -525,9 +572,42 @@ namespace maxwell
         DebugState state;
         DebugUI ui(device, stream, width, height);
 
+        
         auto restart_source = [&]()
         {
-            if (state.source.kind == SourceKind::None)
+            if (state.cpml && state.source.kind == SourceKind::None)
+            {
+                state.source.kind = SourceKind::Pulse;
+                state.mode = 1u;
+            }
+
+            const CPMLConfig config{
+                state.cpml ? state.pml_cells : 0u, 7u
+            };
+
+            Source src = state.source;
+            src.support_margin = state.cpml ? state.pml_cells + 2u : 0u;
+
+            if (state.cpml)
+            {
+                auto limit = [&](double position, uint32_t n)
+                {
+                    const double margin = double(state.pml_cells + 6u) / n;
+                    return std::clamp(
+                        position,
+                        margin,
+                        1.0 - margin
+                    );
+                };
+
+                src.x = limit(src.x, grid.nx);
+                src.y = limit(src.y, grid.ny);
+                src.z = limit(src.z, grid.nz);
+
+                state.source = src;
+            }
+
+            if (src.kind == SourceKind::None)
             {
                 simulation.reset(stream, initial);
             }
@@ -535,11 +615,15 @@ namespace maxwell
             {
                 simulation.reset(
                     stream,
-                    convert<float>(source_initial(grid, state.source)),
-                    state.source
+                    convert<float>(
+                        source_initial(grid, src)
+                    ),
+                    src,
+                    config
                 );
             }
         };
+
 
         // Forward all window events to Nuklear. Space is the only
         // application shortcut; camera movement is polled separately.
@@ -648,7 +732,8 @@ namespace maxwell
                 simulation.hz,
                 simulation.rho,
                 volume,
-                state.mode
+                state.mode,
+                simulation.cpml_cells()
             ).dispatch(grid.count);
 
             const float tan_fov = std::tan(

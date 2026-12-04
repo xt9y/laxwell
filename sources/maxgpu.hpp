@@ -1,31 +1,64 @@
 #pragma once
 
+#include "luisa/core/basic_types.h"
+#include "luisa/dsl/resource.h"
+#include "luisa/dsl/var.h"
 #include "maxwell.hpp"
 #include "source.hpp"
+#include "cpml.hpp"
 
 #include <cstdint>
 #include <luisa/luisa-compute.h>
+#include <vector>
 
 namespace maxwell
 {
+    
+    inline luisa::compute::Float cpml_term(
+        luisa::compute::BufferFloat &memory, luisa::compute::UInt slot,
+        luisa::compute::Float derivative, luisa::compute::Float4 coefficient) 
+    {
+        luisa::compute::Float result = derivative;
+
+        $if (coefficient.w > 0.f)
+        {
+            luisa::compute::Float next =
+                coefficient.x * memory->read(slot) +
+                coefficient.y * derivative;
+
+            memory->write(slot, next);
+
+            result = coefficient.z * derivative * next;
+        };
+
+        return result;
+    }
 
     class Simulation
     {
         using Buffer = luisa::compute::Buffer<float>;
 
-        using UpdateShader = luisa::compute::Shader1D<Buffer, Buffer, Buffer, Buffer, Buffer, Buffer>;
-        
+        using Buffer4 = luisa::compute::Buffer<luisa::float4>;
+
+        using UpdateShader = luisa::compute::Shader1D<
+            Buffer, Buffer, Buffer,
+            Buffer, Buffer, Buffer,
+            Buffer, Buffer4, uint32_t
+        >;
+
         using ElectricShader = luisa::compute::Shader1D<
             Buffer, Buffer, Buffer,
             Buffer, Buffer, Buffer,
             Buffer, Buffer, Buffer,
-            Buffer, float
+            Buffer, float,
+            Buffer, Buffer4, uint32_t
         >;
 
         UpdateShader shader_h;
         ElectricShader shader_e;
 
         Source source;
+        CPMLConfig boundary; 
     
     public:
 
@@ -36,6 +69,15 @@ namespace maxwell
 
         Buffer jx, jy, jz;
         Buffer rho;
+
+        Buffer psi_h;
+        Buffer psi_e;
+        Buffer4 pml_coeff;
+
+        uint32_t cpml_cells() const
+        {
+            return boundary.thickness;
+        }
 
         uint64_t ticks = 0;
 
@@ -50,12 +92,20 @@ namespace maxwell
               jx(device.create_buffer<float>(g.count)),
               jy(device.create_buffer<float>(g.count)),
               jz(device.create_buffer<float>(g.count)),
-              rho(device.create_buffer<float>(g.count))
+              rho(device.create_buffer<float>(g.count)),
+              psi_h(device.create_buffer<float>(size_t(g.count) * 6)),
+              psi_e(device.create_buffer<float>(size_t(g.count) * 6)),
+              pml_coeff(device.create_buffer<luisa::float4>(
+                  2ull * (size_t(g.nx) + g.ny + g.nz)
+              ))
         {
             const uint32_t nx = g.nx;
             const uint32_t ny = g.ny;
             const uint32_t nz = g.nz;
             const uint32_t plane = nx * ny;
+
+            const uint32_t cells = g.count;
+            const uint32_t coeff_stride = nx + ny + nz;
 
             const float sx = float(g.dt / g.dx);
             const float sy = float(g.dt / g.dy);
@@ -65,7 +115,9 @@ namespace maxwell
 
             luisa::compute::Kernel1D update_h = [=](
                 luisa::compute::BufferFloat ex, luisa::compute::BufferFloat ey, luisa::compute::BufferFloat ez,
-                luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz)
+                luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz,
+                luisa::compute::BufferFloat memory, luisa::compute::BufferFloat4 coefficients,
+                luisa::compute::UInt mask)
             {
                 luisa::compute::UInt i = luisa::compute::dispatch_id().x;
 
@@ -81,9 +133,40 @@ namespace maxwell
                 luisa::compute::Float ey0 = ey->read(i);
                 luisa::compute::Float ez0 = ez->read(i);
 
-                luisa::compute::Float dhx = sz * (ey->read(zp) - ey0) - sy * (ez->read(yp) - ez0);
-                luisa::compute::Float dhy = sx * (ez->read(xp) - ez0) - sz * (ex->read(zp) - ex0);
-                luisa::compute::Float dhz = sy * (ex->read(yp) - ex0) - sx * (ey->read(xp) - ey0);
+                luisa::compute::Bool bx = ((mask & 1u) != 0u) & (x + 1u == nx);
+                luisa::compute::Bool by = ((mask & 2u) != 0u) & (y + 1u == ny);
+                luisa::compute::Bool bz = ((mask & 4u) != 0u) & (z + 1u == nz);
+
+                // Forward derivatives with zero-valued exterior E.
+                
+                luisa::compute::Float d0 = sz * (ite(bz, 0.f, ey->read(zp)) - ey0);
+                luisa::compute::Float d1 = sy * (ite(by, 0.f, ez->read(yp)) - ez0);
+
+                luisa::compute::Float d2 = sx * (ite(bx, 0.f, ez->read(xp)) - ez0);
+                luisa::compute::Float d3 = sz * (ite(bz, 0.f, ex->read(zp)) - ex0);
+
+                luisa::compute::Float d4 = sy * (ite(by, 0.f, ex->read(yp)) - ex0);
+                luisa::compute::Float d5 = sx * (ite(bx, 0.f, ey->read(xp)) - ey0);
+
+                $if (mask != 0u)
+                {
+                    luisa::compute::Float4 cx = coefficients->read(coeff_stride + x);
+                    luisa::compute::Float4 cy = coefficients->read(coeff_stride + nx + y);
+                    luisa::compute::Float4 cz = coefficients->read(coeff_stride + nx + ny + z);
+
+                    d0 = cpml_term(memory, i, d0, cz);
+                    d1 = cpml_term(memory, cells + i, d1, cy);
+
+                    d2 = cpml_term(memory, 2u * cells + i, d2, cx);
+                    d3 = cpml_term(memory, 3u * cells + i, d3, cz);
+
+                    d4 = cpml_term(memory, 4u * cells + i, d4, cy);
+                    d5 = cpml_term(memory, 5u * cells + i, d5, cx);
+                };
+
+                luisa::compute::Float dhx = d0 - d1;
+                luisa::compute::Float dhy = d2 - d3;
+                luisa::compute::Float dhz = d4 - d5;
 
                 hx->write(i, hx->read(i) + dhx);
                 hy->write(i, hy->read(i) + dhy);
@@ -94,7 +177,8 @@ namespace maxwell
                 luisa::compute::BufferFloat ex, luisa::compute::BufferFloat ey, luisa::compute::BufferFloat ez,
                 luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz,
                 luisa::compute::BufferFloat jx, luisa::compute::BufferFloat jy, luisa::compute::BufferFloat jz,
-                luisa::compute::BufferFloat rho, luisa::compute::Float amplitude)
+                luisa::compute::BufferFloat rho, luisa::compute::Float amplitude, luisa::compute::BufferFloat memory,
+                luisa::compute::BufferFloat4 coefficients, luisa::compute::UInt mask)
             {
                 luisa::compute::UInt i = luisa::compute::dispatch_id().x;
 
@@ -109,10 +193,42 @@ namespace maxwell
                 luisa::compute::Float hx0 = hx->read(i);
                 luisa::compute::Float hy0 = hy->read(i);
                 luisa::compute::Float hz0 = hz->read(i);
+                
+                
+                luisa::compute::Bool bx = ((mask & 1u) != 0u) & (x == 0u);
+                luisa::compute::Bool by = ((mask & 2u) != 0u) & (y == 0u);
+                luisa::compute::Bool bz = ((mask & 4u) != 0u) & (z == 0u);
 
-                luisa::compute::Float dex = sy * (hz0 - hz->read(ym)) - sz * (hy0 - hy->read(zm));
-                luisa::compute::Float dey = sz * (hx0 - hx->read(zm)) - sx * (hz0 - hz->read(xm));
-                luisa::compute::Float dez = sx * (hy0 - hy->read(xm)) - sy * (hx0 - hx->read(ym));
+                // Backward derivatives with zero-valued exterior H.
+
+                luisa::compute::Float d0 = sy * (hz0 - ite(by, 0.f, hz->read(ym)));
+                luisa::compute::Float d1 = sz * (hy0 - ite(bz, 0.f, hy->read(zm)));
+
+                luisa::compute::Float d2 = sz * (hx0 - ite(bz, 0.f, hx->read(zm)));
+                luisa::compute::Float d3 = sx * (hz0 - ite(bx, 0.f, hz->read(xm)));
+
+                luisa::compute::Float d4 = sx * (hy0 - ite(bx, 0.f, hy->read(xm)));
+                luisa::compute::Float d5 = sy * (hx0 - ite(by, 0.f, hx->read(ym)));
+
+                $if (mask != 0u)
+                {
+                    luisa::compute::Float4 cx = coefficients->read(x);
+                    luisa::compute::Float4 cy = coefficients->read(nx + y);
+                    luisa::compute::Float4 cz = coefficients->read(nx + ny + z);
+
+                    d0 = cpml_term(memory, i, d0, cy);
+                    d1 = cpml_term(memory, cells + i, d1, cz);
+
+                    d2 = cpml_term(memory, 2u * cells + i, d2, cz);
+                    d3 = cpml_term(memory, 3u * cells + i, d3, cx);
+
+                    d4 = cpml_term(memory, 4u * cells + i, d4, cx);
+                    d5 = cpml_term(memory, 5u * cells + i, d5, cy);
+                };
+
+                luisa::compute::Float dex = d0 - d1;
+                luisa::compute::Float dey = d2 - d3;
+                luisa::compute::Float dez = d4 - d5;
                 
                 luisa::compute::Float jx0 = jx->read(i);
                 luisa::compute::Float jy0 = jy->read(i);
@@ -120,9 +236,9 @@ namespace maxwell
 
                 luisa::compute::Float current = dt * amplitude;
 
-                ex->write(i, ex->read(i) + dex - current * jx0);
-                ey->write(i, ey->read(i) + dey - current * jy0);
-                ez->write(i, ez->read(i) + dez - current * jz0);
+                ex->write(i, ite(by | bz, 0.f, ex->read(i) + dex - current * jx0));
+                ey->write(i, ite(bx | bz, 0.f, ey->read(i) + dey - current * jy0));
+                ez->write(i, ite(bx | by, 0.f, ez->read(i) + dez - current * jz0));
                 
                 luisa::compute::Float div_j_dt =
                     sx * (jx0 - jx->read(xm)) +
@@ -139,9 +255,28 @@ namespace maxwell
         void reset(
             luisa::compute::Stream &stream,
             const Fields<float> &initial,
-            const Source &src = Source{})
+            const Source &src = Source{},
+            const CPMLConfig &config = CPMLConfig{})
         {
             source = src;
+            boundary = config;
+
+            const auto coefficiencts = cpml_coefficients(grid, boundary);
+            
+            std::vector<luisa::float4> packed;
+            packed.reserve(coefficiencts.size());
+
+            for (const auto &c : coefficiencts)
+            {
+                packed.push_back(luisa::make_float4(
+                    float(c.b),
+                    float(c.a),
+                    float(c.inv_kappa),
+                    c.active ? 1.f : 0.f
+                ));
+            }
+
+            const std::vector<float> zero(size_t(grid.count) * 6, 0.f);
 
             const auto profile = make_current(grid, source);
             const auto charge = charge_density(grid, initial);
@@ -161,6 +296,9 @@ namespace maxwell
                    << jy.copy_from(py.data())
                    << jz.copy_from(pz.data())
                    << rho.copy_from(initial_rho.data())
+                   << psi_h.copy_from(zero.data())
+                   << psi_e.copy_from(zero.data())
+                   << pml_coeff.copy_from(packed.data())
                    << luisa::compute::synchronize();
 
             ticks = 0;
@@ -174,8 +312,23 @@ namespace maxwell
             {
                 const float amplitude = float(current_amplitude(source, grid, ticks));
 
-                stream << shader_h(ex, ey, ez, hx, hy, hz).dispatch(grid.count)
-                       << shader_e(ex, ey, ez, hx, hy, hz, jx, jy, jz, rho, amplitude).dispatch(grid.count);
+                stream << shader_h(
+                    ex, ey, ez, 
+                    hx, hy, hz, 
+                    psi_h, 
+                    pml_coeff, 
+                    boundary.mask()
+                ).dispatch(grid.count) 
+                       << shader_e(
+                    ex, ey, ez, 
+                    hx, hy, hz, 
+                    jx, jy, jz, 
+                    rho, 
+                    amplitude,
+                    psi_e,
+                    pml_coeff,
+                    boundary.mask()
+                ).dispatch(grid.count);
 
                 ++ticks;
             }
