@@ -2,7 +2,7 @@
 #pragma once
 
 #include <luisa/luisa-compute.h>
-#include <luisa/gui/window.h>
+#include <imgui.h>
 
 #include <algorithm>
 #include <cmath>
@@ -71,19 +71,17 @@ namespace maxwell
             pitch = std::clamp(pitch, -1.55f, 1.55f);
         }
 
-        void update(
-            luisa::compute::Window &window,
-            float dt)
+        void update(float dt)
         {
             const float movement = speed * dt;
 
             const auto f = forward();
             const auto r = right();
 
-            if (window.is_key_down(luisa::compute::KEY_W)) position = position + f * movement;
-            if (window.is_key_down(luisa::compute::KEY_S)) position = position - f * movement;
-            if (window.is_key_down(luisa::compute::KEY_D)) position = position + r * movement;
-            if (window.is_key_down(luisa::compute::KEY_A)) position = position - r * movement;
+            if (ImGui::IsKeyDown(ImGuiKey_W)) position = position + f * movement;
+            if (ImGui::IsKeyDown(ImGuiKey_S)) position = position - f * movement;
+            if (ImGui::IsKeyDown(ImGuiKey_D)) position = position + r * movement;
+            if (ImGui::IsKeyDown(ImGuiKey_A)) position = position - r * movement;
         }
     };
 }

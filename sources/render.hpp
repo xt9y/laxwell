@@ -3,6 +3,9 @@
 #include "maxgpu.hpp"
 #include "camera.hpp"
 #include "debug.hpp"
+#include "device.hpp"
+
+#include <luisa/gui/imgui_window.h>
 
 #include <chrono>
 #include <cstdio>
@@ -20,31 +23,21 @@ namespace maxwell
         const auto resolution = luisa::compute::make_uint2(width, height);
 
         luisa::compute::Context context{program};
-        luisa::compute::Device device = context.create_device("vk");
+        luisa::compute::Device device = create_device(context);
         luisa::compute::Stream stream = device.create_stream(luisa::compute::StreamTag::GRAPHICS);
 
-        luisa::compute::Window window{
-            "Laxwell Euqengine",
-            resolution,
-            false
+        luisa::compute::ImGuiWindow::Config config;
+        config.size = resolution;
+        config.resizable = false;
+        config.vsync = true;
+        config.docking = false;
+        config.multi_viewport = false;
+
+        luisa::compute::ImGuiWindow window{
+            device, stream, "Laxwell", config
         };
 
-        auto swapchain = device.create_swapchain(
-            stream,
-            luisa::compute::SwapchainOption{
-                .display = window.native_display(),
-                .window = window.native_handle(),
-                .size = resolution,
-                .wants_hdr = false,
-                .wants_vsync = true,
-                .back_buffer_count = 2
-            }
-        );
-
-        auto image = device.create_image<float>(
-            swapchain.backend_storage(),
-            resolution
-        );
+        window.with_context([] { debug_style(); });
 
         Simulation simulation(device, grid);
         simulation.reset(stream, initial);
@@ -298,17 +291,21 @@ namespace maxwell
 
             luisa::compute::UInt2 pixel = luisa::compute::dispatch_id().xy();
 
-            const float aspect = float(width) / float(height);
+            const auto frame_size = luisa::compute::dispatch_size().xy();
+
+            luisa::compute::Float frame_width = frame_size.x.cast<float>();
+            luisa::compute::Float frame_height = frame_size.y.cast<float>();
+            luisa::compute::Float aspect = frame_width / frame_height;
 
             luisa::compute::Float u =
                 ((pixel.x.cast<float>() + 0.5f) /
-                 float(width) * 2.0f - 1.0f)
+                 frame_width * 2.0f - 1.0f)
                 * aspect * tan_fov;
 
             luisa::compute::Float v =
                 (1.0f -
                  (pixel.y.cast<float>() + 0.5f) /
-                 float(height) * 2.0f)
+                 frame_height * 2.0f)
                 * tan_fov;
 
             luisa::compute::Float3 direction = normalize(forward + right * u + up * v);
@@ -572,7 +569,6 @@ namespace maxwell
 
         Camera camera;
         DebugState state;
-        DebugUI ui(device, stream, width, height);
 
         
         auto restart_source = [&]()
@@ -627,44 +623,6 @@ namespace maxwell
         };
 
 
-        // Forward all window events to Nuklear. Space is the only
-        // application shortcut; camera movement is polled separately.
-        window.set_cursor_position_callback(
-            [&](luisa::compute::float2 position)
-            {
-                ui.motion(position);
-            }
-        );
-
-        window.set_mouse_callback(
-            [&](luisa::compute::MouseButton button, luisa::compute::Action action,
-                luisa::compute::float2 position)
-            {
-                ui.button(button, action, position);
-            }
-        );
-
-        window.set_scroll_callback(
-            [&](luisa::compute::float2 delta)
-            {
-                ui.scroll(delta);
-            }
-        );
-
-        window.set_key_callback(
-            [&](luisa::compute::Key key, luisa::compute::KeyModifiers,
-                luisa::compute::Action action)
-            {
-                ui.key(key, action);
-
-                if (key == luisa::compute::KEY_SPACE &&
-                    action == luisa::compute::ACTION_PRESSED)
-                {
-                    state.paused = !state.paused;
-                }
-            }
-        );
-
         using Clock = std::chrono::steady_clock;
 
         auto previous = Clock::now();
@@ -674,11 +632,13 @@ namespace maxwell
 
         while (!window.should_close())
         {
-            ui.input_begin();
-            window.poll_events();
-            ui.input_end();
+            window.prepare_frame();
 
-            if (window.should_close()) break;
+            if (window.should_close())
+            {
+                window.render_frame();
+                break;
+            }
 
             const auto now = Clock::now();
 
@@ -689,24 +649,34 @@ namespace maxwell
 
             previous = now;
 
-            ui.panels(state, camera, grid, simulation.ticks);
+            debug_panels(state, camera, grid, simulation.ticks);
 
             if (state.quit)
-            {
                 window.set_should_close();
-                break;
+
+            const auto &io = ImGui::GetIO();
+
+            if (!io.WantCaptureKeyboard &&
+                ImGui::IsKeyPressed(ImGuiKey_Space, false))
+            {
+                state.paused = !state.paused;
             }
 
-            // Right mouse look and WASD remain available outside the UI.
-            const bool blocked = ui.pointer_blocked();
+            if (ImGui::IsMousePosValid(&io.MousePos))
+            {
+                camera.mouse(
+                    luisa::make_float2(io.MousePos.x, io.MousePos.y),
+                    !io.WantCaptureMouse &&
+                    ImGui::IsMouseDown(ImGuiMouseButton_Right)
+                );
+            }
+            else
+            {
+                camera.mouse_initialized = false;
+            }
 
-            camera.mouse(
-                ui.mouse(),
-                !blocked && window.is_mouse_button_down(luisa::compute::MOUSE_BUTTON_RIGHT)
-            );
-
-            if (!blocked)
-                camera.update(window, frame_dt);
+            if (!io.WantCaptureKeyboard && !io.WantCaptureMouse)
+                camera.update(frame_dt);
 
             if (state.reset)
             {
@@ -742,25 +712,28 @@ namespace maxwell
                 camera.fov * float(std::numbers::pi) / 360.0f
             );
 
-            stream << render_shader(
-                image,
-                volume,
-                camera.position,
-                camera.forward(),
-                camera.right(),
-                camera.up(),
-                tan_fov,
-                state.mode,
-                uint32_t(state.slice_enabled),
-                state.slice_position,
-                state.samples,
-                state.gain
-            ).dispatch(resolution);
+            auto &image = window.framebuffer();
 
-            ui.render(stream, image);
+            if (image)
+            {
+                stream << render_shader(
+                    image,
+                    volume,
+                    camera.position,
+                    camera.forward(),
+                    camera.right(),
+                    camera.up(),
+                    tan_fov,
+                    state.mode,
+                    uint32_t(state.slice_enabled),
+                    state.slice_position,
+                    state.samples,
+                    state.gain
+                ).dispatch(image.size());
+            }
 
-            stream << swapchain.present(image)
-                   << luisa::compute::synchronize();
+            window.render_frame();
+            stream << luisa::compute::synchronize();
 
             ++frames;
 

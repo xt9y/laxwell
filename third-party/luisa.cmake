@@ -66,16 +66,35 @@ foreach(profile debug release)
     endif()
 endforeach()
 
+# CMake MODULE libraries on macOS normally use .so, not .dylib.
+# Validate the fresh install instead of assuming the module suffix.
 if(CMAKE_HOST_WIN32)
-    set(backend "${root}/build/release/luisa-backend-vk.dll")
+    set(backend_names luisa-backend-vk.dll)
 elseif(CMAKE_HOST_APPLE)
-    set(backend "${root}/build/release/libluisa-backend-vk.dylib")
+    set(backend_names libluisa-backend-vk.so libluisa-backend-vk.dylib)
 else()
-    set(backend "${root}/build/release/libluisa-backend-vk.so")
+    set(backend_names libluisa-backend-vk.so)
 endif()
-if(NOT EXISTS "${backend}")
-    message(FATAL_ERROR "Vulkan backend was not installed: ${backend}")
+
+set(backend "")
+foreach(name IN LISTS backend_names)
+    foreach(directory "${sdk}/bin" "${sdk}/lib")
+        if(EXISTS "${directory}/${name}")
+            set(backend "${directory}/${name}")
+            break()
+        endif()
+    endforeach()
+    if(backend)
+        break()
+    endif()
+endforeach()
+
+if(NOT backend)
+    message(FATAL_ERROR
+        "Vulkan backend was not installed in ${sdk}/bin or ${sdk}/lib (expected one of: ${backend_names})")
 endif()
+
+message(STATUS "Vulkan backend installed: ${backend}")
 
 file(WRITE "${sdk}/ready.cpp"
     "// Generated after the Vulkan SDK is installed.\n"
