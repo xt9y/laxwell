@@ -28,7 +28,7 @@ namespace maxwell
 
             memory->write(slot, next);
 
-            result = coefficient.z * derivative * next;
+            result = coefficient.z * derivative + next;
         };
 
         return result;

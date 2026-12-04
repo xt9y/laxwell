@@ -240,7 +240,7 @@ namespace maxwell
                 min(px, float(nx) - px),
                 min(
                     min(py, float(ny) - py), 
-                    min(pz, float(nz) - nz)
+                    min(pz, float(nz) - pz)
                 )
             );
 
@@ -255,6 +255,8 @@ namespace maxwell
                         0.f, 1.f
                     );
                 };
+
+                value = luisa::compute::make_float3(depth, 0.f, 0.f);
             }
             $else
             {
