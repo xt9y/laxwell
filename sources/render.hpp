@@ -81,7 +81,7 @@ namespace maxwell
         luisa::compute::Kernel1D prepare_fields = [=](
             luisa::compute::BufferFloat ex, luisa::compute::BufferFloat ey, luisa::compute::BufferFloat ez,
             luisa::compute::BufferFloat hx, luisa::compute::BufferFloat hy, luisa::compute::BufferFloat hz,
-            luisa::compute::BufferFloat rho,
+            luisa::compute::BufferFloat rho, luisa::compute::BufferFloat4 permittivity,
             luisa::compute::Var<luisa::compute::Buffer<luisa::compute::float4>> output,
             luisa::compute::UInt mode, luisa::compute::UInt pml_cells)
         {
@@ -195,7 +195,8 @@ namespace maxwell
 
             $if (mode == 3u)
             {
-                luisa::compute::Float energy = 0.5f * (dot(E, E) + dot(H, H));
+                luisa::compute::Float epsilon = permittivity->read(i).w;
+                luisa::compute::Float energy = 0.5f * (epsilon * dot(E, E) + dot(H, H));
                 value = luisa::compute::make_float3(energy, 0.f, 0.f);
             };
 
@@ -262,7 +263,10 @@ namespace maxwell
                 };
             };
 
-            output->write(i, luisa::compute::make_float4(value, 0.0f));
+            luisa::compute::Float geometry =
+                ite(permittivity->read(i).w > 1.f, 1.f, 0.f);
+
+            output->write(i, luisa::compute::make_float4(value, geometry));
         };
 
         auto prepare_shader = device.compile(
@@ -283,9 +287,11 @@ namespace maxwell
             luisa::compute::Float tan_fov,
             luisa::compute::UInt mode,
             luisa::compute::UInt slice_enabled,
+            luisa::compute::UInt slice_axis,
             luisa::compute::Float slice_position,
             luisa::compute::UInt samples,
-            luisa::compute::Float gain)
+            luisa::compute::Float gain,
+            luisa::compute::UInt show_geometry)
         {
             luisa::compute::set_block_size(8u, 8u, 1u);
 
@@ -315,7 +321,8 @@ namespace maxwell
             // The prepared values are located at cell
             // centers, hence the half-cell offset.
 
-            auto sample = [&](luisa::compute::Float3 uv) -> luisa::compute::Float3
+            auto sample = [&](luisa::compute::Float3 uv)
+                -> luisa::compute::Float4
             {
                 luisa::compute::Float3 q = clamp(uv, 0.f, 1.f) *
                     luisa::compute::make_float3(
@@ -337,34 +344,34 @@ namespace maxwell
                 luisa::compute::UInt y1 = (y0 + 1u) % ny;
                 luisa::compute::UInt z1 = (z0 + 1u) % nz;
 
-                auto fetch = [&](luisa::compute::UInt x, luisa::compute::UInt y, luisa::compute::UInt z) 
-                        -> luisa::compute::Float3
+                auto fetch = [&](luisa::compute::UInt x, luisa::compute::UInt y, luisa::compute::UInt z)
+                        -> luisa::compute::Float4
                 {
                     luisa::compute::UInt index = x + nx * (y + ny * z);
                     luisa::compute::Float4 value = field->read(index);
 
-                    return value.xyz();
+                    return value;
                 };
 
-                luisa::compute::Float3 a = lerp(
+                luisa::compute::Float4 a = lerp(
                     fetch(x0, y0, z0),
                     fetch(x1, y0, z0),
                     t.x
                 );
 
-                luisa::compute::Float3 b = lerp(
+                luisa::compute::Float4 b = lerp(
                     fetch(x0, y1, z0),
                     fetch(x1, y1, z0),
                     t.x
                 );
 
-                luisa::compute::Float3 c = lerp(
+                luisa::compute::Float4 c = lerp(
                     fetch(x0, y0, z1),
                     fetch(x1, y0, z1),
                     t.x
                 );
 
-                luisa::compute::Float3 d = lerp(
+                luisa::compute::Float4 d = lerp(
                     fetch(x0, y1, z1),
                     fetch(x1, y1, z1),
                     t.x
@@ -479,17 +486,37 @@ namespace maxwell
 
                 $if (slice_enabled != 0u)
                 {
-                    luisa::compute::Float slice_z = (slice_position - 0.5f) * extent.z;
+                    luisa::compute::Float axis_origin = origin.x;
+                    luisa::compute::Float axis_direction = direction.x;
+                    luisa::compute::Float axis_extent = extent.x;
 
-                    $if (abs(direction.z) > 1e-6f)
+                    $if (slice_axis == 1u)
                     {
-                        luisa::compute::Float t = (slice_z - origin.z) / direction.z;
+                        axis_origin = origin.y;
+                        axis_direction = direction.y;
+                        axis_extent = extent.y;
+                    }
+                    $elif (slice_axis == 2u)
+                    {
+                        axis_origin = origin.z;
+                        axis_direction = direction.z;
+                        axis_extent = extent.z;
+                    };
+
+                    luisa::compute::Float slice_coordinate =
+                        (slice_position - 0.5f) * axis_extent;
+
+                    $if (abs(axis_direction) > 1e-6f)
+                    {
+                        luisa::compute::Float t =
+                            (slice_coordinate - axis_origin) / axis_direction;
 
                         $if ((t >= entry) & (t <= exit))
                         {
                             luisa::compute::Float3 p = origin + direction * t;
                             luisa::compute::Float3 uv = p / extent + 0.5f;
-                            luisa::compute::Float3 value = sample(uv);
+                            luisa::compute::Float4 data = sample(uv);
+                            luisa::compute::Float3 value = data.xyz();
 
                             luisa::compute::Float intensity = clamp(
                                 length(value) * gain,
@@ -497,6 +524,15 @@ namespace maxwell
                             );
 
                             rgb = color_map(value) * intensity;
+
+                            $if (show_geometry != 0u)
+                            {
+                                rgb = lerp(
+                                    rgb,
+                                    luisa::compute::make_float3(0.65f, 0.75f, 0.85f),
+                                    data.w * 0.2f
+                                );
+                            };
                         };
                     };
                 }
@@ -518,7 +554,8 @@ namespace maxwell
 
                         luisa::compute::Float3 p = origin + direction * t;
                         luisa::compute::Float3 uv = p / extent + 0.5f;
-                        luisa::compute::Float3 value = sample(uv);
+                        luisa::compute::Float4 data = sample(uv);
+                        luisa::compute::Float3 value = data.xyz();
                         luisa::compute::Float intensity = clamp(length(value) * gain, 0.f, 1.f);
 
                         // Nonlinear transfer function
@@ -534,11 +571,28 @@ namespace maxwell
                         $if (mode == 8u)
                         {
                             density = intensity * 3.f;
-                        }; 
+                        };
+
+                        luisa::compute::Float3 color = color_map(value);
+
+                        $if (show_geometry != 0u)
+                        {
+                            luisa::compute::Float geometry_density = data.w * 1.5f;
+
+                            luisa::compute::Float3 geometry_color =
+                                luisa::compute::make_float3(0.65f, 0.75f, 0.85f);
+
+                            color = (
+                                color * density +
+                                geometry_color * geometry_density
+                            ) / max(density + geometry_density, 1e-6f);
+
+                            density += geometry_density;
+                        };
 
                         luisa::compute::Float opacity = 1.f - exp(-density * step_size);
                         
-                        rgb += transmittance * opacity * color_map(value);
+                        rgb += transmittance * opacity * color;
 
                         transmittance *= 1.f - opacity;
 
@@ -573,7 +627,7 @@ namespace maxwell
         
         auto restart_source = [&]()
         {
-            if (state.cpml && state.source.kind == SourceKind::None)
+            if ((state.cpml || state.box_enabled) && state.source.kind == SourceKind::None)
             {
                 state.source.kind = SourceKind::Pulse;
                 state.mode = 1u;
@@ -617,7 +671,8 @@ namespace maxwell
                         source_initial(grid, src)
                     ),
                     src,
-                    config
+                    config,
+                    state.box_enabled
                 );
             }
         };
@@ -703,6 +758,7 @@ namespace maxwell
                 simulation.hy,
                 simulation.hz,
                 simulation.rho,
+                simulation.permittivity,
                 volume,
                 state.mode,
                 simulation.cpml_cells()
@@ -726,9 +782,11 @@ namespace maxwell
                     tan_fov,
                     state.mode,
                     uint32_t(state.slice_enabled),
+                    state.slice_axis,
                     state.slice_position,
                     state.samples,
-                    state.gain
+                    state.gain,
+                    uint32_t(state.show_geometry)
                 ).dispatch(image.size());
             }
 

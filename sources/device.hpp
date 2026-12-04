@@ -40,6 +40,13 @@ namespace maxwell
         {
             return 4096u;
         }
+
+        // MoltenVK currently rejects Luisa's SPV_KHR_expect_assume output
+        // after translating it to SPV_EXPECT(...) in Metal source.
+        bool enable_shader_expect_assume() const noexcept override
+        {
+            return false;
+        }
     };
 
     inline std::filesystem::path moltenvk_library()

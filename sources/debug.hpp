@@ -23,7 +23,10 @@ namespace maxwell
         bool reset = false;
         bool quit = false;
         bool slice_enabled = false;
+        bool box_enabled = false;
+        bool show_geometry = false;
 
+        uint32_t slice_axis = 2;
         float slice_position = 0.5f;
         float gain = 3.0f;
         float fps = 0.0f;
@@ -42,12 +45,8 @@ namespace maxwell
         style.FrameRounding = 2.f;
         style.ItemSpacing = ImVec2(6, 5);
 
-        style.Colors[ImGuiCol_WindowBg] =
-            ImVec4(30.f / 255.f, 30.f / 255.f, 30.f / 255.f, 90.f / 255.f);
-
-        style.Colors[ImGuiCol_Border] =
-            ImVec4(60.f / 255.f, 60.f / 255.f, 60.f / 255.f, 150.f / 255.f);
-
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(30.f / 255.f, 30.f / 255.f, 30.f / 255.f, 90.f / 255.f);
+        style.Colors[ImGuiCol_Border] = ImVec4(60.f / 255.f, 60.f / 255.f, 60.f / 255.f, 150.f / 255.f);
         style.Colors[ImGuiCol_Text] = ImVec4(1, 1, 1, 1);
     }
 
@@ -75,6 +74,8 @@ namespace maxwell
 
         return changed;
     }
+
+#define DEBUG_VIEWS_COUNT 8
 
     inline void debug_panels(
         DebugState &state,
@@ -106,17 +107,16 @@ namespace maxwell
             {
                 state.source.kind = static_cast<SourceKind>(source);
 
-                if (state.source.kind == SourceKind::None)
-                    state.cpml = false;
+                if (state.source.kind == SourceKind::None) state.cpml = false;
 
-                state.mode = state.source.kind == SourceKind::Loop ? 2u :
+                state.mode = 
+                    state.source.kind == SourceKind::Loop ? 2u :
                     state.source.kind == SourceKind::Electrostatic ? 7u : 1u;
 
                 state.reset = true;
             }
 
-            if (ImGui::Button(state.paused ? "Resume" : "Pause"))
-                state.paused = !state.paused;
+            if (ImGui::Button(state.paused ? "Resume" : "Pause")) state.paused = !state.paused;
 
             ImGui::SameLine();
 
@@ -128,8 +128,7 @@ namespace maxwell
 
             ImGui::SameLine();
 
-            if (ImGui::Button("Reset"))
-                state.reset = true;
+            if (ImGui::Button("Reset")) state.reset = true;
 
             debug_uint("Steps/frame", state.steps_per_frame, 1, 128);
 
@@ -143,8 +142,7 @@ namespace maxwell
                 debug_property("Y", state.source.y, 0.1, 0.9, 0.01f);
                 debug_property("Z", state.source.z, 0.1, 0.9, 0.01f);
 
-                if (ImGui::Button("Apply / restart source"))
-                    state.reset = true;
+                if (ImGui::Button("Apply / restart source")) state.reset = true;
             }
 
             if (ImGui::CollapsingHeader("Boundaries", ImGuiTreeNodeFlags_DefaultOpen))
@@ -166,11 +164,19 @@ namespace maxwell
                     const uint32_t smallest = std::min({grid.nx, grid.ny, grid.nz});
                     const int maximum = int(std::min(20u, smallest / 2u - 5u));
 
-                    if (debug_uint("Thickness", state.pml_cells, 4, maximum))
-                        state.reset = true;
+                    if (debug_uint("Thickness", state.pml_cells, 4, maximum)) state.reset = true;
+                    if (ImGui::Button("Inspect CPML layer")) state.mode = 8u;
+                }
+            }
 
-                    if (ImGui::Button("Inspect CPML layer"))
-                        state.mode = 8u;
+            if (ImGui::CollapsingHeader("Geometry", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                if (ImGui::Checkbox("Dielectric box", &state.box_enabled)) state.reset = true;
+                if (state.box_enabled)
+                {
+                    ImGui::Text("Permittivity: 2.25");
+                    ImGui::Text("Refractive index: 1.5");
+                    ImGui::Checkbox("Inspect geometry", &state.show_geometry);
                 }
             }
 
@@ -191,8 +197,7 @@ namespace maxwell
                 }
             }
 
-            if (ImGui::Button("Quit"))
-                state.quit = true;
+            if (ImGui::Button("Quit")) state.quit = true;
         }
         ImGui::End();
 
@@ -203,33 +208,52 @@ namespace maxwell
         {
             int mode = int(state.mode - 1u);
 
-            if (ImGui::Combo("Debug view", &mode, views, 8))
-                state.mode = uint32_t(mode + 1);
+            if (ImGui::Combo("Debug view", &mode, views, DEBUG_VIEWS_COUNT)) state.mode = uint32_t(mode + 1);
 
-            ImGui::DragFloat("Gain", &state.gain, 0.1f, 0.1f, 100.f, "%.2f",
-                             ImGuiSliderFlags_AlwaysClamp);
+            ImGui::DragFloat("Gain", &state.gain, 0.1f, 0.1f, 100.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 
             debug_uint("Samples", state.samples, 16, 256, 8.f);
 
             ImGui::Checkbox("Cross section", &state.slice_enabled);
 
             if (state.slice_enabled)
-                ImGui::SliderFloat("Slice Z", &state.slice_position, 0.f, 1.f);
+            {
+                const char *axes[] = {
+                    "X (left to right)",
+                    "Y (top to bottom)",
+                    "Z (front to back)"
+                };
+
+                int axis = int(state.slice_axis);
+                if (ImGui::Combo("Axis", &axis, axes, 3)) state.slice_axis = uint32_t(axis);
+
+                ImGui::SliderFloat("Position", &state.slice_position, 0.f, 1.f);
+            }
 
             if (ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen))
             {
-                ImGui::DragFloat("FOV", &camera.fov, 0.5f, 20.f, 100.f, "%.1f",
-                                 ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat(
+                    "FOV", &camera.fov, 
+                    0.5f, 20.f, 100.f, 
+                    "%.1f",
+                    ImGuiSliderFlags_AlwaysClamp
+                );
 
-                ImGui::DragFloat("Speed", &camera.speed, 0.05f, 0.1f, 10.f, "%.2f",
-                                 ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat(
+                    "Speed", &camera.speed, 
+                    0.05f, 0.1f, 10.f, 
+                    "%.2f",
+                    ImGuiSliderFlags_AlwaysClamp
+                );
 
-                ImGui::DragFloat("Sensitivity", &camera.sensitivity, 0.0001f,
-                                 0.0005f, 0.015f, "%.4f",
-                                 ImGuiSliderFlags_AlwaysClamp);
+                ImGui::DragFloat(
+                    "Sensitivity", &camera.sensitivity, 
+                    0.0001f, 0.0005f, 0.015f, 
+                    "%.4f",
+                    ImGuiSliderFlags_AlwaysClamp
+                );
 
-                if (ImGui::Button("Reset camera"))
-                    camera = Camera{};
+                if (ImGui::Button("Reset camera")) camera = Camera{};
             }
         }
         ImGui::End();
@@ -247,8 +271,10 @@ namespace maxwell
             ImGui::Text("Frame: %.2f ms", double(state.frame_ms));
             ImGui::Text("Steps: %llu", static_cast<unsigned long long>(ticks));
 
-            ImGui::Text("Simulated t: %.6e s",
-                double(ticks) * grid.dt * units::Scale{}.length / units::c);
+            ImGui::Text(
+                "Simulated t: %.6e s",
+                double(ticks) * grid.dt * units::Scale{}.length / units::c
+            );
 
             ImGui::TextUnformatted("Vulkan / FP32");
         }

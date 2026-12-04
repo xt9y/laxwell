@@ -11,6 +11,21 @@ execute_process(
     WORKING_DIRECTORY "${root}"
     COMMAND_ERROR_IS_FATAL ANY)
 
+# Keep the local ImGui texture heap within modest Vulkan descriptor limits.
+set(gui_capacity_patch
+    "${root}/third-party/luisa-imgui-bindless-capacity.patch")
+execute_process(
+    COMMAND git apply --check --reverse "${gui_capacity_patch}"
+    WORKING_DIRECTORY "${source}"
+    RESULT_VARIABLE gui_capacity_patch_already_applied
+    OUTPUT_QUIET ERROR_QUIET)
+if(NOT gui_capacity_patch_already_applied EQUAL 0)
+    execute_process(
+        COMMAND git apply "${gui_capacity_patch}"
+        WORKING_DIRECTORY "${source}"
+        COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
 set(options
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_PREFIX=${sdk}
@@ -34,6 +49,13 @@ foreach(feature DX METAL METAL4 CUDA HIP FALLBACK SIMD REMOTE CLANG_CXX
                 CUDA_EXT_LCUB WAYLAND)
     list(APPEND options -DLUISA_COMPUTE_ENABLE_${feature}=OFF)
 endforeach()
+
+if(CMAKE_HOST_APPLE)
+    # LuisaCompute gates VK_MVK_macos_surface on this Vulkan platform define,
+    # but its CMake configuration does not add the define on macOS.
+    list(APPEND options
+        -DCMAKE_CXX_FLAGS=-DVK_USE_PLATFORM_MACOS_MVK=1)
+endif()
 
 if(CMAKE_HOST_WIN32)
     # cbuild uses a GNU-style compiler driver; use clang with the MSVC ABI.
