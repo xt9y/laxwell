@@ -51,6 +51,7 @@ void build(C_Build *b)
         snprintf(path, sizeof(path), "build/luisa-sdk/lib/%s.lib", libs[i]);
         c_link_flag(app, path);
     }
+    c_link_flag(app, "pdh.lib");
 #else
     c_define(app, "LUISA_PLATFORM_UNIX=1");
 #ifdef __APPLE__

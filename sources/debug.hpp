@@ -261,11 +261,11 @@ namespace maxwell
         ImGui::End();
 
         ImGui::SetNextWindowPos(
-            ImVec2(display.x - 320.f, display.y - 230.f),
+            ImVec2(display.x - 250.f, display.y - 245.f),
             ImGuiCond_Always
         );
 
-        ImGui::SetNextWindowSize(ImVec2(300, 210), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(225, 225), ImGuiCond_Always);
 
         if (ImGui::Begin("Performance"))
         {
@@ -273,20 +273,65 @@ namespace maxwell
             ImGui::Text("Frame: %.2f ms", double(state.frame_ms));
             ImGui::Text("Steps: %llu", static_cast<unsigned long long>(ticks));
 
+            ImGui::Separator();
+            ImGui::Columns(3, "resource_usage_columns", false);
+            ImGui::SetColumnWidth(0, 67.f);
+            ImGui::SetColumnWidth(1, 67.f);
+            ImGui::SetColumnWidth(2, 67.f);
+
+            ImGui::TextUnformatted("Resource");
+            ImGui::NextColumn();
+            ImGui::TextUnformatted("App");
+            ImGui::NextColumn();
+            ImGui::TextUnformatted("System");
+            ImGui::NextColumn();
+
+            ImGui::TextUnformatted("CPU");
+            ImGui::NextColumn();
             if (usage.cpu_available)
-                ImGui::Text("CPU: %.1f%%", usage.cpu_percent);
+                ImGui::Text("%.1f%%", usage.cpu_percent);
             else
-                ImGui::TextUnformatted("CPU: --");
+                ImGui::TextUnformatted("—");
+            ImGui::NextColumn();
+            if (usage.system_cpu_available)
+                ImGui::Text("%.1f%%", usage.system_cpu_percent);
+            else
+                ImGui::TextUnformatted("—");
+            ImGui::NextColumn();
 
+            ImGui::TextUnformatted("RAM");
+            ImGui::NextColumn();
             if (usage.resident_available)
-                ImGui::Text("Process RAM: %.1f MB", double(usage.resident_bytes) / 1e6);
+                ImGui::Text("%.1f MB", double(usage.resident_bytes) / 1e6);
             else
-                ImGui::TextUnformatted("Process RAM: --");
+                ImGui::TextUnformatted("—");
+            ImGui::NextColumn();
+            if (usage.system_ram_available)
+            {
+                ImGui::Text(
+                    "%.1f / %.1f GB",
+                    double(usage.system_ram_used_bytes) / 1e9,
+                    double(usage.system_ram_total_bytes) / 1e9
+                );
+            }
+            else
+            {
+                ImGui::TextUnformatted("—");
+            }
+            ImGui::NextColumn();
 
+            ImGui::TextUnformatted("GPU");
+            ImGui::NextColumn();
             ImGui::Text(
-                "GPU buffers: %.2f MB",
+                "%.2f MB buffers",
                 double(usage.gpu_buffer_bytes) / 1e6
             );
+            ImGui::NextColumn();
+            if (usage.system_gpu_available)
+                ImGui::Text("%.1f%%", usage.system_gpu_percent);
+            else
+                ImGui::TextUnformatted("—");
+            ImGui::Columns(1);
 
             ImGui::Text(
                 "Simulated t: %.6e s",
